@@ -14,12 +14,14 @@ use crate::db::seed::seed_niches_for_org;
 use crate::domain::models::{Organization, PublicUser, User};
 use crate::domain::types::{LoginRequest, OrgId, RegisterRequest, UserId, UserRole};
 use crate::error::AppError;
+use crate::security::reject_trojan_text;
 use crate::AppState;
 
 #[derive(Debug, Serialize)]
 pub struct AuthResponse {
     pub access_token: String,
     pub token_type: &'static str,
+    pub algorithm: &'static str,
     pub expires_in: u64,
     pub user: PublicUser,
 }
@@ -30,6 +32,9 @@ pub async fn register(
 ) -> Result<Response, AppError> {
     let Json(req) = payload?;
     req.validate()?;
+    reject_trojan_text("email", &req.email)?;
+    reject_trojan_text("full_name", &req.full_name)?;
+    reject_trojan_text("organization_name", &req.organization_name)?;
 
     let email = req.email.trim().to_lowercase();
     if state.repo.find_user_by_email(&email).await?.is_some() {
@@ -59,20 +64,20 @@ pub async fn register(
     };
     let created = state.repo.create_user(user).await?;
 
-    // Seed initial market intelligence niches into the new organization.
     seed_niches_for_org(state.repo.as_ref(), org_id).await?;
 
     let token = issue_token(
         created.id,
         created.org_id,
         created.role,
-        &state.config.jwt_secret,
+        &state.ecc_keys,
         state.config.jwt_expiration_secs,
     )?;
 
     let body = AuthResponse {
         access_token: token.clone(),
         token_type: "Bearer",
+        algorithm: "ES256",
         expires_in: state.config.jwt_expiration_secs,
         user: PublicUser::from(&created),
     };
@@ -97,27 +102,37 @@ pub async fn login(
 ) -> Result<Response, AppError> {
     let Json(req) = payload?;
     req.validate()?;
+    reject_trojan_text("email", &req.email)?;
 
     let email = req.email.trim().to_lowercase();
+    if let Err(retry_after_secs) = state.account_lockout.check_locked(&email) {
+        return Err(AppError::RateLimited { retry_after_secs });
+    }
+
     let Some(user) = state.repo.find_user_by_email(&email).await? else {
+        state.account_lockout.record_failure(&email);
         return Err(AppError::Unauthorized);
     };
 
     if !verify_password(&req.password, &user.password_hash) {
+        state.account_lockout.record_failure(&email);
         return Err(AppError::Unauthorized);
     }
+
+    state.account_lockout.record_success(&email);
 
     let token = issue_token(
         user.id,
         user.org_id,
         user.role,
-        &state.config.jwt_secret,
+        &state.ecc_keys,
         state.config.jwt_expiration_secs,
     )?;
 
     let body = AuthResponse {
         access_token: token.clone(),
         token_type: "Bearer",
+        algorithm: "ES256",
         expires_in: state.config.jwt_expiration_secs,
         user: PublicUser::from(&user),
     };

@@ -41,7 +41,7 @@ impl FromRequestParts<AppState> for AuthUser {
             .or_else(|| extract_cookie_token(parts))
             .ok_or(AppError::Unauthorized)?;
 
-        let claims = verify_token(&token, &state.config.jwt_secret)?;
+        let claims = verify_token(&token, &state.ecc_keys)?;
         Ok(Self {
             user_id: UserId(claims.sub),
             org_id: OrgId(claims.org_id),

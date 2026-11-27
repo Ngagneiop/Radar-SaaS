@@ -1,10 +1,13 @@
 use std::any::Any;
 
 use axum::body::Body;
+use axum::extract::Request;
 use axum::http::{header, HeaderName, HeaderValue, Method, Response, StatusCode};
+use axum::middleware::Next;
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::cors::CorsLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
+use uuid::Uuid;
 
 use crate::config::AppConfig;
 
@@ -36,6 +39,18 @@ fn handle_panic(err: Box<dyn Any + Send + 'static>) -> Response<Body> {
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/json"),
     );
+    response
+}
+
+/// Injects a unique per-request `X-Request-Id` header for audit traceability.
+pub async fn request_id_middleware(req: Request, next: Next) -> Response<Body> {
+    let req_id = Uuid::new_v4().to_string();
+    let mut response = next.run(req).await;
+    if let Ok(val) = HeaderValue::from_str(&req_id) {
+        response
+            .headers_mut()
+            .insert(HeaderName::from_static("x-request-id"), val);
+    }
     response
 }
 
@@ -82,5 +97,35 @@ pub fn hsts_layer() -> SetResponseHeaderLayer<HeaderValue> {
     SetResponseHeaderLayer::overriding(
         HeaderName::from_static("strict-transport-security"),
         HeaderValue::from_static("max-age=63072000; includeSubDomains; preload"),
+    )
+}
+
+pub fn permissions_policy_layer() -> SetResponseHeaderLayer<HeaderValue> {
+    SetResponseHeaderLayer::overriding(
+        HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static(
+            "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()",
+        ),
+    )
+}
+
+pub fn coop_layer() -> SetResponseHeaderLayer<HeaderValue> {
+    SetResponseHeaderLayer::overriding(
+        HeaderName::from_static("cross-origin-opener-policy"),
+        HeaderValue::from_static("same-origin"),
+    )
+}
+
+pub fn corp_layer() -> SetResponseHeaderLayer<HeaderValue> {
+    SetResponseHeaderLayer::overriding(
+        HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("same-site"),
+    )
+}
+
+pub fn cache_control_no_store_layer() -> SetResponseHeaderLayer<HeaderValue> {
+    SetResponseHeaderLayer::overriding(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, max-age=0"),
     )
 }

@@ -1,6 +1,6 @@
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
@@ -19,6 +19,7 @@ use crate::domain::types::{
 };
 use crate::error::AppError;
 use crate::pdf::generate_market_study_pdf;
+use crate::security::reject_trojan_text;
 use crate::AppState;
 
 /// `GET /api/v1/dashboard/summary?horizon=90d|180d|365d`
@@ -152,6 +153,11 @@ pub async fn create_niche(
     auth.require_write()?;
     let Json(req) = payload?;
     req.validate()?;
+    reject_trojan_text("name", &req.name)?;
+    reject_trojan_text("category", &req.category)?;
+    reject_trojan_text("tagline", &req.tagline)?;
+    reject_trojan_text("description", &req.description)?;
+    reject_trojan_text("target_persona", &req.target_persona)?;
 
     let now = Utc::now();
     let slug = slugify(&req.name);
@@ -216,6 +222,15 @@ pub async fn update_niche(
     auth.require_write()?;
     let Json(req) = payload?;
     req.validate()?;
+    if let Some(ref name) = req.name {
+        reject_trojan_text("name", name)?;
+    }
+    if let Some(ref tagline) = req.tagline {
+        reject_trojan_text("tagline", tagline)?;
+    }
+    if let Some(ref description) = req.description {
+        reject_trojan_text("description", description)?;
+    }
 
     let niche_id = NicheId(id);
     let mut record = fetch_org_scoped_niche(&state, auth, niche_id).await?;
@@ -283,6 +298,8 @@ pub async fn download_niche_pdf(
     .map_err(|_| AppError::Timeout)?
     .map_err(|err| AppError::internal(format!("pdf worker join error: {err}")))??;
 
+    let (sha256_hex, ecc_sig_b64) = state.ecc_keys.sign_bytes(&pdf_bytes);
+
     let mut response = (StatusCode::OK, pdf_bytes).into_response();
     let headers = response.headers_mut();
     headers.insert(
@@ -297,6 +314,15 @@ pub async fn download_niche_pdf(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
+    if let Ok(val) = HeaderValue::from_str(&sha256_hex) {
+        headers.insert(HeaderName::from_static("x-report-sha256"), val);
+    }
+    if let Ok(val) = HeaderValue::from_str(&ecc_sig_b64) {
+        headers.insert(HeaderName::from_static("x-report-signature-ecc"), val);
+    }
+    if let Ok(val) = HeaderValue::from_str(state.ecc_keys.fingerprint()) {
+        headers.insert(HeaderName::from_static("x-report-key-fingerprint"), val);
+    }
 
     Ok(response)
 }

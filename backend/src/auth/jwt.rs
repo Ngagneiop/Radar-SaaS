@@ -1,11 +1,12 @@
 use chrono::Utc;
 use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::domain::types::{OrgId, UserId, UserRole};
 use crate::error::AppError;
+use crate::security::EccKeyPair;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TokenClaims {
@@ -16,12 +17,12 @@ pub struct TokenClaims {
     pub exp: usize,
 }
 
-/// Issues a signed HS256 JWT scoped to a user, organization, and role.
+/// Issues an asymmetric ECDSA P-256 (`ES256`) signed JWT scoped to a user, organization, and role.
 pub fn issue_token(
     user_id: UserId,
     org_id: OrgId,
     role: UserRole,
-    secret: &SecretString,
+    ecc_keys: &EccKeyPair,
     expiration_secs: u64,
 ) -> Result<String, AppError> {
     let now = Utc::now().timestamp();
@@ -36,26 +37,25 @@ pub fn issue_token(
         exp,
     };
 
-    let header = Header::new(Algorithm::HS256);
-    encode(
-        &header,
-        &claims,
-        &EncodingKey::from_secret(secret.expose_secret().as_bytes()),
-    )
-    .map_err(|err| AppError::internal(format!("jwt signing failed: {err}")))
+    let header = Header::new(Algorithm::ES256);
+    let encoding_key = EncodingKey::from_ec_pem(ecc_keys.private_pem().expose_secret().as_bytes())
+        .map_err(|err| AppError::internal(format!("ecc jwt encoding key error: {err}")))?;
+
+    encode(&header, &claims, &encoding_key)
+        .map_err(|err| AppError::internal(format!("ecc jwt signing failed: {err}")))
 }
 
-/// Validates and decodes an HS256 JWT.
-pub fn verify_token(token: &str, secret: &SecretString) -> Result<TokenClaims, AppError> {
-    let mut validation = Validation::new(Algorithm::HS256);
+/// Validates and decodes an asymmetric `ES256` JWT using the ECC P-256 public key.
+/// Strictly pins `Algorithm::ES256` so `alg: none` and `HS256` algorithm-confusion attacks are rejected.
+pub fn verify_token(token: &str, ecc_keys: &EccKeyPair) -> Result<TokenClaims, AppError> {
+    let mut validation = Validation::new(Algorithm::ES256);
     validation.validate_exp = true;
     validation.leeway = 5;
 
-    decode::<TokenClaims>(
-        token,
-        &DecodingKey::from_secret(secret.expose_secret().as_bytes()),
-        &validation,
-    )
-    .map(|data| data.claims)
-    .map_err(|_| AppError::Unauthorized)
+    let decoding_key = DecodingKey::from_ec_pem(ecc_keys.public_pem().as_bytes())
+        .map_err(|err| AppError::internal(format!("ecc jwt decoding key error: {err}")))?;
+
+    decode::<TokenClaims>(token, &decoding_key, &validation)
+        .map(|data| data.claims)
+        .map_err(|_| AppError::Unauthorized)
 }

@@ -14,8 +14,40 @@ env:
   SQLX_OFFLINE: "true"
 
 jobs:
+  trojan-source-scan:
+    name: Anti-Trojan Source (CVE-2021-42574) Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Scan source tree for hidden Unicode Bidi / Trojan characters
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          DANGEROUS = {0x0000, 0x061C, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F,
+                       0x202A, 0x202B, 0x202C, 0x202D, 0x202E,
+                       0x2066, 0x2067, 0x2068, 0x2069, 0xFEFF}
+          SKIP = {".git", "node_modules", "target", "dist", ".next"}
+          EXTS = {".rs", ".ts", ".tsx", ".js", ".json", ".yml", ".yaml", ".sql", ".toml", ".html"}
+          bad = []
+          for root, dirs, files in os.walk("."):
+              dirs[:] = [d for d in dirs if d not in SKIP]
+              for fn in files:
+                  if os.path.splitext(fn)[1] in EXTS:
+                      p = os.path.join(root, fn)
+                      with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                          txt = f.read()
+                      if any(ord(c) in DANGEROUS for c in txt):
+                          bad.append(p)
+          if bad:
+              print("TROJAN SOURCE / BIDI DETECTED:", bad)
+              sys.exit(1)
+          print("Trojan Source scan passed: 0 violations.")
+          PY
+
   rust-security-and-tests:
-    name: Rust Security, Lint & Tests
+    name: Rust Security, ECC & Anti-Trojan Tests
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -51,11 +83,33 @@ jobs:
       - name: Supply-chain & license policy (cargo deny)
         run: cargo deny check
 
-      - name: Run unit and security integration tests
+      - name: Run unit, ECC & security integration tests
         run: cargo test --all-targets
 
+  ai-studio-app-check:
+    name: AI Studio Vite App Typecheck & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript strict typecheck
+        run: npm run typecheck
+
+      - name: Production build
+        run: npm run build
+
   frontend-check:
-    name: Frontend Typecheck & Build
+    name: Next.js Frontend Typecheck & Build
     runs-on: ubuntu-latest
     defaults:
       run:
