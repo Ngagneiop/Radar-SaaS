@@ -1,0 +1,29 @@
+# Secrets & local env
+.env
+.env.local
+.env.*.local
+backend/.env
+frontend/.env
+
+# Rust build artifacts
+backend/target/
+/target/
+**/*.rs.bk
+
+# Next.js / Node / Vite (AI Studio)
+node_modules/
+dist/
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+*.tsbuildinfo
+npm-debug.log*
+nicheradar-ai-studio.zip
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.log
+.idea/
+.vscode/
+SaaS Edge

@@ -1,0 +1,50 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: nicheradar
+      POSTGRES_USER: nicheradar
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nicheradar_dev_only_change_me}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nicheradar -d nicheradar"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SERVER_HOST: 0.0.0.0
+      SERVER_PORT: 8080
+      DATABASE_URL: postgres://nicheradar:${POSTGRES_PASSWORD:-nicheradar_dev_only_change_me}@postgres:5432/nicheradar?sslmode=disable
+      FRONTEND_URL: http://localhost:3000
+      JWT_SECRET: ${JWT_SECRET:-dev-only-change-me-to-a-64-byte-random-secret-key-in-production}
+      COOKIE_SECURE: "false"
+      TRUSTED_PROXIES: 127.0.0.1/32,172.16.0.0/12
+      RUST_LOG: nicheradar_backend=info,tower_http=info
+    ports:
+      - "8080:8080"
+
+  frontend:
+    build:
+      context: ./frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8080
+    ports:
+      - "3000:3000"
+
+volumes:
+  pgdata:
